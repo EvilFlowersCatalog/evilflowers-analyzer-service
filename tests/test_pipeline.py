@@ -76,8 +76,8 @@ def test_starts_the_run_and_dispatches_every_job(settings, catalog, pdf):
 
     assert sent == [
         ("evilflowers_text_worker.paragraphs", {**COMMON, "outline": []}, "evilflowers.text.paragraphs"),
-        ("evilflowers_image.figures", {**COMMON, "regions": REGIONS["figure"]}, "evilflowers_image"),
-        ("evilflowers_equation.equations", {**COMMON, "regions": REGIONS["equation"]}, "evilflowers_equation"),
+        ("evilflowers_image.figures", {**COMMON, "regions": REGIONS["figure"]}, "evilflowers.image"),
+        ("evilflowers_equation.equations", {**COMMON, "regions": REGIONS["equation"]}, "evilflowers.equation"),
         # Sent even when empty, so the job reports and the run can finish.
         ("evilflowers_text_worker.tables", {**COMMON, "regions": []}, "evilflowers.text.tables"),
     ]
@@ -378,23 +378,23 @@ def test_per_batch_sends_each_batch_as_its_own_job(per_batch, pdf):
         (
             "evilflowers_image.figures",
             {**common, "regions": REGIONS["figure"], "job": "figures:0001-0001"},
-            "evilflowers_image",
+            "evilflowers.image",
         ),
         (
             "evilflowers_equation.equations",
             {**common, "regions": [], "job": "equations:0001-0001"},
-            "evilflowers_equation",
+            "evilflowers.equation",
         ),
         (
             "evilflowers_text_worker.tables",
             {**common, "regions": [], "job": "tables:0001-0001"},
             "evilflowers.text.tables",
         ),
-        ("evilflowers_image.figures", {**common, "regions": [], "job": "figures:0002-0002"}, "evilflowers_image"),
+        ("evilflowers_image.figures", {**common, "regions": [], "job": "figures:0002-0002"}, "evilflowers.image"),
         (
             "evilflowers_equation.equations",
             {**common, "regions": REGIONS["equation"], "job": "equations:0002-0002"},
-            "evilflowers_equation",
+            "evilflowers.equation",
         ),
         (
             "evilflowers_text_worker.tables",

@@ -8,10 +8,12 @@
 #   nightly          → nightly.yml dispatches this on develop (reason=nightly) when evilflowers-worker `master` has
 #                      moved past the commit in :develop; as a push to develop. A failing nightly opens an issue.
 #
-# Every run builds on the newest evilflowers-worker: `test` resolves `master` to its head commit
-# (`uv lock --upgrade-package evilflowers-worker`), tests against it and hands that uv.lock to `build-and-push`
-# (artifact), so the tested and the shipped commit are the same. The resolved lock is never committed; the uv.lock in
-# git is only the baseline for local development.
+# Every run builds on the newest evilflowers-worker of the ref its branch follows (scripts/resolve-worker.sh: develop
+# and PRs follow the kit's `master`, main and tags its newest release tag v*.*.*, from v0.1.0 on):
+# `test` locks it (`uv lock --upgrade-package evilflowers-worker`), tests against it and hands that uv.lock to
+# `build-and-push` (artifact), so the tested and the shipped commit are the same. The resolved lock is never
+# committed; the uv.lock in git is only the baseline for local development. The image carries both as labels
+# sk.stuba.elvira.evilflowers-worker.{revision,ref}.
 #
 # The deploy job restarts nothing when every running pod already uses the digest (a re-run of a deploy that went
 # through), and reports that as `skipped`.
@@ -79,6 +81,7 @@ jobs:
       TEST_REDIS_URL: redis://localhost:6379/15
     outputs:
       worker-revision: ${{ steps.worker.outputs.revision }}
+      worker-ref: ${{ steps.worker.outputs.ref }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -86,24 +89,22 @@ jobs:
           python-version: "3.12"
           enable-cache: true
 
-      # pyproject.toml tracks the kit's `master`; this moves the lock to its head commit, for this run only.
-      - name: Resolve evilflowers-worker master
+      # The kit ref this branch follows (develop: master; main and tags: the kit's newest release tag), locked for this
+      # run only. scripts/resolve-worker.sh has the rule; it is the proposed shared `resolve-worker` action.
+      - name: Resolve evilflowers-worker
         id: worker
-        run: |
-          uv lock --upgrade-package evilflowers-worker
-          revision=$(grep -oE 'evilflowers-worker\?[^#"]*#[0-9a-f]{40}' uv.lock | head -n1 | cut -d'#' -f2)
-          if [ -z "$revision" ]; then
-            echo "::error::no evilflowers-worker commit in uv.lock"
-            exit 1
-          fi
-          echo "revision=$revision" >> "$GITHUB_OUTPUT"
-          echo "::notice::evilflowers-worker master = ${revision}"
+        env:
+          # A hold (repository variable): every build uses this kit ref, e.g. a known-good tag while master is broken.
+          KIT_REF: ${{ vars.KIT_REF }}
+        run: bash scripts/resolve-worker.sh
 
-      # build-and-push builds from exactly this lock.
+      # build-and-push builds from exactly this lock (and the pyproject.toml it was resolved from).
       - uses: actions/upload-artifact@v4
         with:
           name: uv-lock
-          path: uv.lock
+          path: |
+            uv.lock
+            pyproject.toml
           retention-days: 7
 
       # Core (CPU torch, Docling; no model is downloaded) + the `otel` extra, so the
@@ -131,6 +132,7 @@ jobs:
     outputs:
       digest: ${{ steps.build.outputs.digest }}
       worker-revision: ${{ needs.test.outputs.worker-revision }}
+      worker-ref: ${{ needs.test.outputs.worker-ref }}
 
     steps:
       - name: Checkout repository
@@ -173,6 +175,7 @@ jobs:
           labels: |
             ${{ steps.meta.outputs.labels }}
             sk.stuba.elvira.evilflowers-worker.revision=${{ needs.test.outputs.worker-revision }}
+            sk.stuba.elvira.evilflowers-worker.ref=${{ needs.test.outputs.worker-ref }}
           # The dependency layer (torch, Docling) rarely changes; reuse it across runs.
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -192,7 +195,7 @@ jobs:
             echo '```'
             echo "${{ steps.meta.outputs.tags }}"
             echo "digest: ${{ steps.build.outputs.digest }}"
-            echo "evilflowers-worker: ${{ needs.test.outputs.worker-revision }}"
+            echo "evilflowers-worker: ${{ needs.test.outputs.worker-ref }} ${{ needs.test.outputs.worker-revision }}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -214,6 +217,7 @@ jobs:
       DEPLOYMENTS: analyzer
       DIGEST: ${{ needs.build-and-push.outputs.digest }}
       WORKER_REVISION: ${{ needs.build-and-push.outputs.worker-revision }}
+      WORKER_REF: ${{ needs.build-and-push.outputs.worker-ref }}
       # push / nightly / manual: what started this deploy.
       TRIGGER: ${{ github.event_name == 'workflow_dispatch' && inputs.reason || github.event_name }}
       KUBECTL_VERSION: v1.31.5     # = the cluster (k3s v1.31.5+k3s1)

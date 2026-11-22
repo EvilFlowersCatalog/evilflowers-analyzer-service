@@ -5,13 +5,14 @@
 # event.name=deployment, vcs.* / cicd.* / oci.* attributes), so the shared deploy workflow of evilflowers-actions can
 # take this script over unchanged. Local additions, in the evilflowers.* namespace: evilflowers.deploy.trigger
 # (push / nightly / manual), evilflowers.worker.revision (the evilflowers-worker commit in the image),
+# evilflowers.worker.ref (the kit ref it was resolved from: master or a release tag, scripts/resolve-worker.sh),
 # evilflowers.deployments; and deployment.status=skipped for a digest that was already live.
 #
 # The receiver is the node's alloy-node, $ELVIRA_OTLP_HTTP_ENDPOINT on the runner pod (roles/github_runner). Unset or
 # unreachable: a warning, exit 0. Telemetry never fails a deploy. curl only: the runner image has no OTel SDK.
 #
 # Input (env): NAMESPACE ENVIRONMENT DEPLOYMENTS DIGEST DEPLOY_STATUS (succeeded|failed|skipped) DEPLOY_START_NS
-#              WORKER_REVISION TRIGGER WORKFLOW_NAME, and GitHub's GITHUB_* variables.
+#              WORKER_REVISION WORKER_REF TRIGGER WORKFLOW_NAME, and GitHub's GITHUB_* variables.
 set -uo pipefail
 
 warn() { echo "::warning::deploy event not sent: $1"; exit 0; }
@@ -50,7 +51,8 @@ common=$(printf '%s,' \
   "$(attr oci.manifest.digest "${DIGEST:-}")" \
   "$(attr container.image.name "$image")" \
   "$(attr evilflowers.deploy.trigger "${TRIGGER:-${GITHUB_EVENT_NAME}}")" \
-  "$(attr evilflowers.worker.revision "${WORKER_REVISION:-}")")
+  "$(attr evilflowers.worker.revision "${WORKER_REVISION:-}")" \
+  "$(attr evilflowers.worker.ref "${WORKER_REF:-}")")
 common="${common%,}"
 
 if [ "$status" = "failed" ]; then severity=17; level=error; span_status='{"code":2,"message":"rollout or digest check failed"}'

@@ -1,11 +1,13 @@
 """The Celery application: ``celery -A evilflowers_analyzer.worker worker``.
 
-The task names and queues are contracts and must not change:
+The task names and queues are contracts and must not change (queue names change only through a rollout that consumes
+the old and the new one, #10):
 
 =========================================  ==============================================  ======================
 Task                                       Queue                                           Sent by
 =========================================  ==============================================  ======================
-``evilflowers_analyzer.extract``           ``ANALYZER_QUEUE``                              catalog (kwargs)
+``evilflowers_analyzer.extract``           ``ANALYZER_QUEUE`` (``evilflowers.analyzer``)   catalog (kwargs)
+                                           and ``ANALYZER_LEGACY_QUEUE`` (#10)
 ``evilflowers_analyzer.standalone.layout`` ``evilflowers_analyzer.standalone`` and         books digitalizer
                                            ``….standalone.interactive``                    (kwargs, #8)
 =========================================  ==============================================  ======================
@@ -39,7 +41,9 @@ def create_app(settings: Settings | None = None) -> Celery:
     if settings.standalone:
         queues = [settings.standalone_interactive_queue, settings.standalone_queue]
     else:
-        queues = [settings.queue]
+        # The legacy queue next to the new one during the rename (#10); dict.fromkeys drops a duplicate when a
+        # manifest still sets ANALYZER_QUEUE to the legacy name.
+        queues = list(dict.fromkeys(q for q in (settings.queue, settings.legacy_queue) if q))
     return runtime.create_app(
         SERVICE,
         settings,

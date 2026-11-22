@@ -192,7 +192,7 @@ def test_the_standalone_task_is_registered_routed_and_acknowledged_late():
     task = app.tasks[standalone.TASK]
     assert task.acks_late and task.reject_on_worker_lost
     assert app.amqp.router.route({}, standalone.TASK)["queue"].name == "evilflowers_analyzer.standalone"
-    assert app.amqp.router.route({}, "evilflowers_analyzer.extract")["queue"].name == "evilflowers_analyzer"
+    assert app.amqp.router.route({}, "evilflowers_analyzer.extract")["queue"].name == "evilflowers.analyzer"
 
 
 def test_the_standalone_deployment_consumes_both_standalone_queues(settings, monkeypatch):

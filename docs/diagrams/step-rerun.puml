@@ -3,7 +3,7 @@
 title Step re-run: extract(steps=[...]) -> step /start -> only the named steps
 
 participant "catalog" as catalog
-queue "evilflowers_analyzer" as q
+queue "evilflowers.analyzer\n(+ legacy evilflowers_analyzer, #10)" as q
 participant "analyzer\nextract" as analyzer
 participant "Docling layout" as layout
 queue "service queues\n(text, image, equation)" as services

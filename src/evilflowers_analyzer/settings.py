@@ -20,8 +20,13 @@ class Settings(WorkerSettings, JudgeSettings):
     (#9, ``outline.SECTION_HEADING``). Off or without ``DECIDER_URL``, the outline is detected as before."""
 
     # -- What it consumes -------------------------------------------------------------------------------------------
-    #: The queue of `evilflowers_analyzer.extract`.
-    queue: str = Field("evilflowers_analyzer", validation_alias=AliasChoices("ANALYZER_QUEUE", "QUEUE"))
+    #: The queue of `evilflowers_analyzer.extract` (#10, knowledge#14: ``evilflowers.<service>``). Tasks routed by
+    #: this app (a requeued extract) go here.
+    queue: str = Field("evilflowers.analyzer", validation_alias=AliasChoices("ANALYZER_QUEUE", "QUEUE"))
+    #: The pre-#10 queue, consumed next to ``queue`` while a catalog that still sends to it drains (knowledge#14
+    #: rollout step 1). Empty (``ANALYZER_LEGACY_QUEUE=``) consumes ``queue`` only; the default goes in step 3, once
+    #: the list stays empty (#11).
+    legacy_queue: str = Field("evilflowers_analyzer", validation_alias=AliasChoices("ANALYZER_LEGACY_QUEUE"))
     #: 15 min lets a typical book (3-10 min) finish on scale-in; only long ones are cut and requeued. Must stay under
     #: the pod's termination grace.
     worker_soft_shutdown_timeout: float = Field(900.0, ge=0)
@@ -44,8 +49,11 @@ class Settings(WorkerSettings, JudgeSettings):
     #: the legacy queue.
     text_tables_queue: str = "evilflowers.text.tables"
     text_paragraphs_queue: str = "evilflowers.text.paragraphs"
-    image_queue: str = "evilflowers_image"
-    equation_queue: str = "evilflowers_equation"
+    #: #10. A deployment whose image / equation workers do not consume the new names yet (prod until
+    #: image-service#8 and equation-service#10 ship) sets ``IMAGE_QUEUE=evilflowers_image`` /
+    #: ``EQUATION_QUEUE=evilflowers_equation``.
+    image_queue: str = "evilflowers.image"
+    equation_queue: str = "evilflowers.equation"
 
     # -- Layout (Docling) -----------------------------------------------------------------------------------------
     #: Pages per Docling conversion; bounds memory on long books.

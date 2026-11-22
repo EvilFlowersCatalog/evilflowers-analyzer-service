@@ -6,7 +6,8 @@ from evilflowers_analyzer.pipeline import declared_jobs, paragraphs_job, region_
 from evilflowers_analyzer.worker import app
 
 TASK = "evilflowers_analyzer.extract"
-QUEUE = "evilflowers_analyzer"
+QUEUE = "evilflowers.analyzer"
+LEGACY_QUEUE = "evilflowers_analyzer"
 
 
 def test_extract_is_registered_and_routed():
@@ -54,8 +55,8 @@ def test_downstream_tasks_and_queues(settings):
     paragraphs = paragraphs_job(settings)
     assert (paragraphs.task, paragraphs.queue) == ("evilflowers_text_worker.paragraphs", "evilflowers.text.paragraphs")
     assert {kind: (job.task, job.queue) for kind, job in region_jobs(settings).items()} == {
-        "figure": ("evilflowers_image.figures", "evilflowers_image"),
-        "equation": ("evilflowers_equation.equations", "evilflowers_equation"),
+        "figure": ("evilflowers_image.figures", "evilflowers.image"),
+        "equation": ("evilflowers_equation.equations", "evilflowers.equation"),
         "table": ("evilflowers_text_worker.tables", "evilflowers.text.tables"),
     }
 
@@ -87,9 +88,34 @@ def test_the_app_runs_on_the_kits_runtime(settings):
     custom = create_app(settings.model_copy(update={"worker_soft_shutdown_timeout": 7.5}))
     assert custom.conf.worker_soft_shutdown_timeout == 0
     assert custom.conf.task_default_queue == QUEUE
-    assert [queue.name for queue in custom.conf.task_queues] == [QUEUE]
+    assert [queue.name for queue in custom.conf.task_queues] == [QUEUE, LEGACY_QUEUE]
     # Restore the module's app as the process's runtime for the other tests.
     create_app()
+
+
+def test_the_rename_consumes_the_new_and_the_legacy_queue(settings):
+    """#10: during the rollout an extract sent to either name is consumed; the new one is where tasks are routed."""
+    from evilflowers_analyzer.worker import create_app
+
+    def consumed(**update):
+        app_ = create_app(settings.model_copy(update=update))
+        return [queue.name for queue in app_.conf.task_queues], app_.amqp.router.route({}, TASK)["queue"].name
+
+    try:
+        assert consumed() == ([QUEUE, LEGACY_QUEUE], QUEUE)
+        # Step 3 of the rollout: the legacy name dropped.
+        assert consumed(legacy_queue="") == ([QUEUE], QUEUE)
+        # A manifest still pinning the old name consumes it once.
+        assert consumed(queue=LEGACY_QUEUE) == ([LEGACY_QUEUE], LEGACY_QUEUE)
+    finally:
+        create_app()
+
+
+def test_the_legacy_queue_is_configurable(monkeypatch):
+    from evilflowers_analyzer.settings import Settings
+
+    monkeypatch.setenv("ANALYZER_LEGACY_QUEUE", "")
+    assert Settings(_env_file=None).legacy_queue == ""
 
 
 def test_the_image_keeps_sigterm_a_warm_shutdown():

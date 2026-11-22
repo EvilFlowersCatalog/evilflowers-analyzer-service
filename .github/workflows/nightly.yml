@@ -1,11 +1,16 @@
 # Nightly: put dev on the newest evilflowers-worker. Writes no commit.
 # Diagram: docs/diagrams/sequence-nightly-worker-bump.puml
 #
+# This is the reference implementation of the unified worker-kit nightly (EvilFlowersCatalog/evilflowers-worker#13):
+# the same cron, label, dispatch input (reason=nightly), `force` input and failure issue in every kit consumer, until
+# it moves into evilflowers-actions as a reusable workflow. It acts on develop only: prod (main) follows the kit's
+# release tags (scripts/resolve-worker.sh) and is never rebuilt by a schedule.
+#
 #   1. evilflowers-worker `master` → its head commit (git ls-remote)
 #   2. the kit commit inside ghcr.io/…/evilflowers-analyzer-service:develop (image label
 #      sk.stuba.elvira.evilflowers-worker.revision, set by docker-publish.yml)
-#   3. different (or no label) → dispatch docker-publish.yml on develop with reason=nightly; it resolves master again,
-#      tests, builds, pushes :develop and redeploys dev, and opens an issue when it fails
+#   3. different (or no label, or force) → dispatch docker-publish.yml on develop with reason=nightly; it resolves
+#      master again, tests, builds, pushes :develop and redeploys dev, and opens an issue when it fails
 #      same → nothing: a rebuild of the same code is a new digest (timestamp label, attestation) and its rollout would
 #      redeliver a book in progress for nothing
 #
@@ -20,6 +25,11 @@ on:
   schedule:
     - cron: "17 2 * * *"           # 02:17 UTC, off the top of the hour
   workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild and redeploy develop even if :develop already has master's evilflowers-worker
+        type: boolean
+        default: false
 
 concurrency:
   group: analyzer-nightly
@@ -37,6 +47,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       KIT: https://github.com/EvilFlowersCatalog/evilflowers-worker
+      FORCE: ${{ inputs.force || false }}
+      HOLD: ${{ vars.KIT_REF }}
     steps:
       - name: Compare master with :develop
         id: compare
@@ -50,7 +62,14 @@ jobs:
 
           echo "head=$head" >> "$GITHUB_OUTPUT"
           echo "running=$running" >> "$GITHUB_OUTPUT"
-          if [ "$head" = "$running" ]; then
+          if [ -n "$HOLD" ] && [ "$FORCE" != true ]; then
+            # vars.KIT_REF holds the kit: :develop never matches master, so comparing would redeploy every night.
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::evilflowers-worker is held at ${HOLD} (vars.KIT_REF): nothing to do"
+          elif [ "$FORCE" = true ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::force: rebuilding develop on evilflowers-worker ${head::7}"
+          elif [ "$head" = "$running" ]; then
             echo "build=false" >> "$GITHUB_OUTPUT"
             echo "::notice:::develop already has evilflowers-worker ${head::7}"
           else

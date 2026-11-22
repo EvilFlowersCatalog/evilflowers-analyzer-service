@@ -23,7 +23,7 @@ guard them).
 
 | Task | Queue | Sent by | Kwargs |
 |---|---|---|---|
-| `evilflowers_analyzer.extract` | `evilflowers_analyzer` | catalog (`apps/extraction/services.py`) | `run_id`, `source`, `output_dir`, `acquisition_id` (logged), `pipeline_version` (logged), `steps` (a step re-run, #7); unknown kwargs are ignored |
+| `evilflowers_analyzer.extract` | `evilflowers.analyzer`, and the legacy `evilflowers_analyzer` during the rename (#10) | catalog (`apps/extraction/services.py`) | `run_id`, `source`, `output_dir`, `acquisition_id` (logged), `pipeline_version` (logged), `steps` (a step re-run, #7); unknown kwargs are ignored |
 | `evilflowers_analyzer.standalone.layout` | `evilflowers_analyzer.standalone`, `….standalone.interactive` | books digitalizer (#8) | `run_id`, `job`, `token`, `output_dir`, `outcome`, `leaves` (`[{leaf, image, mask}]`); see `tasks/standalone.py` |
 
 **Step re-run** (#7). With `steps` (a sorted subset of `equations`, `figures`, `paragraphs`, `tables`) the analyzer
@@ -55,9 +55,17 @@ A run goes like this (`src/evilflowers_analyzer/pipeline.py`):
 | Job | Task | Queue | Kwargs |
 |---|---|---|---|
 | paragraphs | `evilflowers_text_worker.paragraphs` | `evilflowers.text.paragraphs` | `run_id, source, output_dir, attempt, outline` |
-| figures | `evilflowers_image.figures` | `evilflowers_image` | `+ regions` |
-| equations | `evilflowers_equation.equations` | `evilflowers_equation` | `+ regions` |
+| figures | `evilflowers_image.figures` | `evilflowers.image` | `+ regions` |
+| equations | `evilflowers_equation.equations` | `evilflowers.equation` | `+ regions` |
 | tables | `evilflowers_text_worker.tables` | `evilflowers.text.tables` | `+ regions` |
+
+**Queue names** (#10, knowledge#14): every queue is `evilflowers.<service>`; task names do not change. The analyzer
+consumes `evilflowers.analyzer` and the legacy `evilflowers_analyzer` until the catalog sends only to the new one
+(EvilFlowersCatalog#222) and the legacy list stays empty; then `ANALYZER_LEGACY_QUEUE=` (and its default goes, #11).
+The figures and equations go to `evilflowers.image` / `evilflowers.equation`: deploy this only where the image and
+equation workers already consume those names (dev: knowledge `feature/70-14-worker-probes-queues`; prod: their CMDs,
+image-service#8 and equation-service#10). Until then a deployment keeps the old names with
+`IMAGE_QUEUE=evilflowers_image` and `EQUATION_QUEUE=evilflowers_equation`.
 
 The two text jobs have their own queues (#4, evilflowers-text-service#13). Before that, both went to the shared
 `evilflowers_text_worker`. The text worker still consumes that legacy queue by default, so deploy the text image (and
@@ -192,7 +200,9 @@ defaults and meaning. The ones a deployment sets:
   cancel may take before the worker requeues the book itself
 - `EXTRACT_MAX_PASSES` (5), deliveries of one run before it is failed
 - `ANALYZER_QUEUE`, `TEXT_TABLES_QUEUE`, `TEXT_PARAGRAPHS_QUEUE`, `IMAGE_QUEUE`, `EQUATION_QUEUE`, only when a queue
-  is renamed. The image's `CMD` names no queue, so the worker consumes the one its settings name. The old
+  is renamed. `ANALYZER_LEGACY_QUEUE` (`evilflowers_analyzer`) is consumed next to `ANALYZER_QUEUE`; empty turns it
+  off (#10). The image's `CMD` names no queue, so the worker consumes the ones its settings name: a `--queues` there
+  would also apply to the digitalizer's standalone Deployment of the same image. The old
   `TEXT_QUEUE` is ignored, so a manifest that still sets it cannot send the text jobs back to the legacy queue.
 - `ANALYZER_STANDALONE` (off): consume `evilflowers_analyzer.standalone.interactive` and
   `evilflowers_analyzer.standalone` instead of `ANALYZER_QUEUE` (the digitalizer's Deployment, #8). Its interactive

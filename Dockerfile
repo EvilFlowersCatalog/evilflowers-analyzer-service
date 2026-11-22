@@ -60,7 +60,9 @@ VOLUME ["/models"]
 
 # Prefork with one child: the parent stays responsive to Flower while the child runs a book, and
 # telemetry and profiling start in the child (worker_process_init).
-# No --queues: the app consumes what its settings name (ANALYZER_QUEUE, or the two standalone queues with
-# ANALYZER_STANDALONE=1, #8). A Deployment that wants a subset passes `-Q`, e.g. the digitalizer's interactive replica:
+# No --queues: the app consumes what its settings name: ANALYZER_QUEUE (evilflowers.analyzer) and, during the rename
+# (#10, knowledge#14), ANALYZER_LEGACY_QUEUE (evilflowers_analyzer); or the two standalone queues with
+# ANALYZER_STANDALONE=1 (#8). A `--queues` here would make the digitalizer's Deployment of this image consume the
+# catalog's queues. A Deployment that wants a subset passes `-Q`, e.g. the digitalizer's interactive replica:
 # `-Q evilflowers_analyzer.standalone.interactive`.
 CMD ["celery", "-A", "evilflowers_analyzer.worker", "worker", "--loglevel=INFO", "-E", "--concurrency=1"]
