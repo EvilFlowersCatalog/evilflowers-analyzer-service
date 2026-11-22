@@ -10,8 +10,9 @@ This repository is also the **reference for extraction services**:
 - [`docs/architecture.md`](https://github.com/EvilFlowersCatalog/evilflowers-worker/blob/master/docs/architecture.md)
   in evilflowers-worker is the model: roles, the message contract, delivery semantics and the observability contract.
 - [evilflowers-worker](https://github.com/EvilFlowersCatalog/evilflowers-worker) is the kit every service builds on:
-  contract, catalog client, leaf-job lifecycle, Celery runtime, scale-in and observability. This service pins it to a
-  commit (`[tool.uv.sources]` in `pyproject.toml`).
+  contract, catalog client, leaf-job lifecycle, Celery runtime, scale-in and observability. This service tracks its
+  `master` (`[tool.uv.sources]` in `pyproject.toml`). CI builds on its head commit and records it in the image (see
+  [Nightly](#nightly-latest-evilflowers-worker)).
 
 The analyzer itself is only its domain code (layout, outline, the coordinator in `pipeline.py`) on top of the kit.
 
@@ -147,7 +148,8 @@ src/
 
 Shared code is not copied between services any more. A fix to the catalog client, the delivery cap, scale-in or
 telemetry goes into [evilflowers-worker](https://github.com/EvilFlowersCatalog/evilflowers-worker), and every
-service gets it by bumping the pinned commit (`rev` in `[tool.uv.sources]`, then `uv lock`).
+service gets it on its next build. This one references the kit's `master` and builds on the head commit
+([Nightly](#nightly-latest-evilflowers-worker)).
 
 ## Development
 
@@ -155,7 +157,9 @@ The project uses [uv](https://docs.astral.sh/uv/) and Python 3.12. torch comes f
 (`[tool.uv.sources]` in `pyproject.toml`), never the CUDA build. The `otel` extra adds the OpenTelemetry SDK, and the
 `profiling` extra adds the Pyroscope SDK.
 
-The worker kit comes from its git repository at the pinned commit. To work on both at once, point the source at a
+The worker kit comes from its git repository. Locally, `uv.lock` holds whatever commit of `master` it was last locked
+at; take the newest with `uv lock --upgrade-package evilflowers-worker`. CI always takes the newest itself, so
+committing that lock change is optional. To work on both at once, point the source at a
 local checkout for a while: `evilflowers-worker = { path = "../evilflowers-worker", editable = true }`.
 
 ```bash
@@ -259,6 +263,41 @@ CI (`.github/workflows/docker-publish.yml`) builds `ghcr.io/evilflowerscatalog/e
 | push to `main` | `:main`, `:sha-<short>` | none |
 | tag `v*.*.*` | `:<version>`, `:sha-<short>` | none |
 | pull request | built, not pushed | none |
+| nightly (dispatched by `nightly.yml` when evilflowers-worker `master` moved past `:develop`) | `:develop`, `:sha-<short>` | as a push to `develop` |
+
+A deploy job that finds every running pod already on its digest (a re-run) restarts nothing and reports `skipped`.
+
+Every deploy job, including a skipped or failed one, sends an event to LGTM (`scripts/otlp-deploy.sh`), following the
+contract in the knowledge note Proposals/CI-Deploy-Unification:
+- Loki: `{service_name="github-actions"} | event_name="deployment" | k8s_deployment_name="analyzer"`, with
+  `deployment_status` (`succeeded` / `failed` / `skipped`), `evilflowers_deploy_trigger` (`push` / `nightly` /
+  `manual`), `evilflowers_worker_revision`, the commit, the digest and the run link.
+- Tempo: `{resource.service.name="github-actions" && name="deploy"}`. The span runs from the restart to the end of the
+  digest check.
+
+The runner sends it to `$ELVIRA_OTLP_HTTP_ENDPOINT`. Until `roles/github_runner` sets that variable, the job logs a
+warning and the deploy still passes. The image carries the kit commit as the label
+`sk.stuba.elvira.evilflowers-worker.revision` and as the env `EVILFLOWERS_WORKER_REVISION`.
+
+### Nightly: latest evilflowers-worker
+
+![Nightly](docs/diagrams/sequence-nightly-worker-bump.svg)
+
+Every CI build takes the newest kit. The `test` job resolves evilflowers-worker `master` to its head commit with
+`uv lock --upgrade-package evilflowers-worker`, then tests against that commit and hands the lock to `build-and-push`.
+The image is therefore built from exactly the commit that was tested. Nothing is committed.
+
+`.github/workflows/nightly.yml` runs at 02:17 UTC and writes no commit:
+1. It reads the head commit of `master` (`git ls-remote`).
+2. It reads the kit commit in `:develop` (the image label above).
+3. If the two differ, it dispatches `docker-publish.yml` on `develop` with `reason=nightly`. If that run fails, its
+   `report-nightly-failure` job opens or updates the issue *nightly: evilflowers-worker … breaks the analyzer*, and
+   dev keeps the previous image.
+
+When the two commits match, nothing is built. Every rebuild gets a new digest, so it would restart the analyzer, and
+redeliver any book in progress, for nothing.
+
+GitHub runs `schedule` only from the default branch, so the cron only goes live once this file is on `main`.
 
 The Deployment itself (env, labels, volumes, the start command) belongs to the knowledge repo's Ansible role
 `evilflowers_k8s`, not to this repo. A push never changes the pod's `env:`.

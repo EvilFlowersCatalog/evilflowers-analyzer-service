@@ -1,0 +1,42 @@
+@startuml sequence-nightly-worker-bump
+' What: every build of the analyzer takes the head commit of evilflowers-worker master (tested, then shipped, never
+'       committed); every night dev is rebuilt and redeployed when master moved; every deploy lands in Loki and Tempo.
+' Source: .github/workflows/nightly.yml, docker-publish.yml, scripts/otlp-deploy.sh (this repo, 2026-11-22);
+'         knowledge Proposals/CI-Deploy-Unification (event contract, 2026-11-16), Cookbooks/Deploy-a-Service §4.
+!include elvira.iuml
+title Nightly: evilflowers-worker master -> image :develop -> evilflowers-dev, no commit, recorded in Loki and Tempo
+
+participant "GitHub Actions\nnightly.yml" as nightly
+participant "evilflowers-worker\nmaster" as kit
+participant "GHCR\nanalyzer :develop" as ghcr
+participant "GitHub Actions\ndocker-publish.yml" as publish
+participant "runner pod\n(elvira-k3s, ns ci)" as runner
+participant "k3s API\nns evilflowers-dev" as k3s
+participant "alloy-node\n:4318 (OTLP/HTTP)" as alloy
+
+nightly -> kit : git ls-remote refs/heads/master
+kit --> nightly : head commit
+nightly -> ghcr : skopeo inspect :develop
+ghcr --> nightly : label sk.stuba.elvira.evilflowers-worker.revision
+alt same commit
+  nightly -> nightly : stop (a rebuild = new digest = a restart for nothing)
+else master moved
+  nightly -> publish : workflow_dispatch(ref=develop, reason=nightly)
+end
+
+group docker-publish.yml (also on every push)
+  publish -> kit : test job: uv lock --upgrade-package evilflowers-worker
+  kit --> publish : head commit (uv.lock artifact, not committed)
+  publish -> publish : ruff, mypy, pytest (Redis service)
+  publish -> ghcr : build from that uv.lock, push :develop :sha-<short>\n(label + env EVILFLOWERS_WORKER_REVISION)
+  ghcr --> publish : digest
+  publish -> runner : deploy job
+  runner -> k3s : rollout restart deployment/analyzer\n(none when every pod already runs the digest)
+  runner -> k3s : rollout status, then digest check
+  runner -> alloy : POST /v1/logs event.name=deployment,\ndeployment.status, evilflowers.worker.revision
+  runner -> alloy : POST /v1/traces span "deploy"
+  opt nightly run failed
+    publish -> publish : report-nightly-failure: open or comment the issue\n"nightly: evilflowers-worker <sha> breaks the analyzer"
+  end
+end
+@enduml

@@ -51,8 +51,11 @@ explicit = true
 [tool.uv.sources]
 torch = [{ index = "pytorch-cpu" }]
 torchvision = [{ index = "pytorch-cpu" }]
-# The shared worker kit (its docs/architecture.md §5). Bump `rev` to take a fix; every service pins its own.
-evilflowers-worker = { git = "https://github.com/EvilFlowersCatalog/evilflowers-worker", rev = "e563998b9c2f19f0d60cb75e0153fd40f417e84a" }
+# The shared worker kit (its docs/architecture.md §5), referenced by its `master`. Every CI build resolves master to
+# its head commit (`uv lock --upgrade-package evilflowers-worker`, not committed) and records it in the image
+# (EVILFLOWERS_WORKER_REVISION); nightly.yml rebuilds develop when master moves. The commit in the committed uv.lock is
+# only the local baseline; take the newest locally with the same command.
+evilflowers-worker = { git = "https://github.com/EvilFlowersCatalog/evilflowers-worker", branch = "master" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

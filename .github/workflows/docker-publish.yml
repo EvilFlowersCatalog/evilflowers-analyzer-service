@@ -5,6 +5,21 @@
 #   tag v*.*.*       → test, push :<version> :sha-<short>         (no deploy)
 #   pull request     → test, build (no push)
 #   manual           → as a push of the chosen ref
+#   nightly          → nightly.yml dispatches this on develop (reason=nightly) when evilflowers-worker `master` has
+#                      moved past the commit in :develop; as a push to develop. A failing nightly opens an issue.
+#
+# Every run builds on the newest evilflowers-worker: `test` resolves `master` to its head commit
+# (`uv lock --upgrade-package evilflowers-worker`), tests against it and hands that uv.lock to `build-and-push`
+# (artifact), so the tested and the shipped commit are the same. The resolved lock is never committed; the uv.lock in
+# git is only the baseline for local development.
+#
+# The deploy job restarts nothing when every running pod already uses the digest (a re-run of a deploy that went
+# through), and reports that as `skipped`.
+#
+# Every deploy job, also a skipped one, reports itself to LGTM (scripts/otlp-deploy.sh): a Loki event
+# `{service_name="github-actions"} | event_name="deployment"` and a Tempo span `deploy`, per the contract of the
+# knowledge note Proposals/CI-Deploy-Unification. The image carries the kit commit it was built with
+# (label + env EVILFLOWERS_WORKER_REVISION), and so does the event.
 #
 # Deploy (contract: knowledge base, Cookbooks/Deploy-a-Service §4 and CI-Runner): the dev
 # Deployment `analyzer` runs this image on a floating tag with
@@ -28,6 +43,11 @@ on:
   pull_request:
     branches: [ "main", "develop" ]
   workflow_dispatch:
+    inputs:
+      reason:
+        description: Why this run (recorded in the deploy event as evilflowers.deploy.trigger; nightly.yml sends nightly)
+        type: string
+        default: manual
 
 # Concurrency is per job, not per workflow: a newer push to the same ref cancels the older
 # test/build, while `deploy` has its own group that never cancels, so a rollout in progress
@@ -47,24 +67,47 @@ jobs:
       group: analyzer-test-${{ github.ref }}
       cancel-in-progress: true
     # tests/test_end_to_end.py runs the production worker against it (one extract through to every job message).
-    # With `CI` set a missing Redis fails it instead of skipping. The kit's own real-broker tests (scale-in, delivery
-    # cap) run in evilflowers-worker.
+    # The kit's own real-broker tests (scale-in, delivery cap) run in evilflowers-worker.
     services:
       redis:
         image: redis:7-alpine
         ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
+    # With `CI` set a missing Redis fails it instead of skipping.
     env:
       TEST_REDIS_URL: redis://localhost:6379/15
+    outputs:
+      worker-revision: ${{ steps.worker.outputs.revision }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
           enable-cache: true
+
+      # pyproject.toml tracks the kit's `master`; this moves the lock to its head commit, for this run only.
+      - name: Resolve evilflowers-worker master
+        id: worker
+        run: |
+          uv lock --upgrade-package evilflowers-worker
+          revision=$(grep -oE 'evilflowers-worker\?[^#"]*#[0-9a-f]{40}' uv.lock | head -n1 | cut -d'#' -f2)
+          if [ -z "$revision" ]; then
+            echo "::error::no evilflowers-worker commit in uv.lock"
+            exit 1
+          fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "::notice::evilflowers-worker master = ${revision}"
+
+      # build-and-push builds from exactly this lock.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uv-lock
+          path: uv.lock
+          retention-days: 7
+
       # Core (CPU torch, Docling; no model is downloaded) + the `otel` extra, so the
-      # trace-propagation test runs + the dev group (pyproject.toml). The kit comes from its git repo (uv.lock).
+      # trace-propagation test runs + the dev group (pyproject.toml).
       - name: Install
         run: uv sync --locked --extra otel
       - name: Lint
@@ -87,10 +130,16 @@ jobs:
       packages: write
     outputs:
       digest: ${{ steps.build.outputs.digest }}
+      worker-revision: ${{ needs.test.outputs.worker-revision }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      # The lock `test` resolved and tested, over the committed one: the Dockerfile installs from it (--frozen).
+      - uses: actions/download-artifact@v4
+        with:
+          name: uv-lock
 
       # A buildx builder: the `gha` layer cache needs it.
       - uses: docker/setup-buildx-action@v3
@@ -121,14 +170,18 @@ jobs:
           context: .
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          labels: |
+            ${{ steps.meta.outputs.labels }}
+            sk.stuba.elvira.evilflowers-worker.revision=${{ needs.test.outputs.worker-revision }}
           # The dependency layer (torch, Docling) rarely changes; reuse it across runs.
           cache-from: type=gha
           cache-to: type=gha,mode=max
           # Recorded in every extraction run's provenance (IP-018) and as the
           # OpenTelemetry service.version of the worker.
+          # EVILFLOWERS_WORKER_REVISION: the kit commit, as env in the running container.
           build-args: |
             IMAGE_TAG=${{ github.ref_name }}@${{ github.sha }}
+            EVILFLOWERS_WORKER_REVISION=${{ needs.test.outputs.worker-revision }}
 
       - name: Summary
         if: github.event_name != 'pull_request'
@@ -139,6 +192,7 @@ jobs:
             echo '```'
             echo "${{ steps.meta.outputs.tags }}"
             echo "digest: ${{ steps.build.outputs.digest }}"
+            echo "evilflowers-worker: ${{ needs.test.outputs.worker-revision }}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -151,15 +205,24 @@ jobs:
     concurrency:
       group: deploy-analyzer-evilflowers-dev
       cancel-in-progress: false
-    permissions: {}
+    permissions:
+      contents: read               # checkout of scripts/ only
     env:
       NAMESPACE: evilflowers-dev
+      ENVIRONMENT: development     # deployment.environment.name of the target
       # Space-separated Deployments that run this image.
       DEPLOYMENTS: analyzer
       DIGEST: ${{ needs.build-and-push.outputs.digest }}
+      WORKER_REVISION: ${{ needs.build-and-push.outputs.worker-revision }}
+      # push / nightly / manual: what started this deploy.
+      TRIGGER: ${{ github.event_name == 'workflow_dispatch' && inputs.reason || github.event_name }}
       KUBECTL_VERSION: v1.31.5     # = the cluster (k3s v1.31.5+k3s1)
       KUBECTL_SHA256: fbecbfd375b3686002c2e81d51c390172f5ffba3d6b47920d55342cb03f557af   # dl.k8s.io …/linux/amd64/kubectl.sha256
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+
       # The runner image has no kubectl. The pod is deleted after the job, so nothing is cached.
       - name: kubectl ${{ env.KUBECTL_VERSION }} (checksum-pinned)
         run: |
@@ -168,8 +231,25 @@ jobs:
           chmod +x "$RUNNER_TEMP/kubectl"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
+      # The span's start: the deploy decision, so its duration is the real rollout time (or ~0 when skipped).
+      - name: Start time
+        run: echo "DEPLOY_START_NS=$(date +%s%N)" >> "$GITHUB_ENV"
+
+      # A re-run of a deploy that already went through finds its digest live. Restarting anyway would redeliver a book
+      # in progress (acks_late) and rerun Docling on it for nothing. (A rebuild of the same code is a new digest.)
+      - name: Already running ${{ env.DIGEST }}?
+        id: current
+        run: |
+          if bash scripts/pods-on-digest.sh; then
+            echo "running=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::every running pod already uses ${DIGEST}; no restart"
+          else
+            echo "running=false" >> "$GITHUB_OUTPUT"
+          fi
+
       # In-cluster credentials: the pod's ServiceAccount arc-deployer.
       - name: Restart onto the new :develop
+        if: steps.current.outputs.running != 'true'
         run: |
           for deployment in $DEPLOYMENTS; do
             kubectl -n "$NAMESPACE" rollout restart "deployment/$deployment"
@@ -178,6 +258,7 @@ jobs:
       # Strategy Recreate and no probes (Celery workers have no port): `rollout status` returns
       # once the new pod is Running. A task in progress is redelivered (acks_late).
       - name: Wait for the rollouts
+        if: steps.current.outputs.running != 'true'
         run: |
           for deployment in $DEPLOYMENTS; do
             kubectl -n "$NAMESPACE" rollout status "deployment/$deployment" --timeout=600s
@@ -186,30 +267,34 @@ jobs:
       # :develop could have moved (a newer push built while this rolled out), or the pull could
       # have failed silently onto a cached layer. Pods still terminating are skipped.
       - name: Running pods use ${{ env.DIGEST }}
+        if: steps.current.outputs.running != 'true'
+        run: bash scripts/pods-on-digest.sh --strict
+
+      # Never fails the job: telemetry must not fail a deploy (the script warns and returns 0).
+      - name: Report the deploy to LGTM
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          ALREADY_RUNNING: ${{ steps.current.outputs.running }}
+          WORKFLOW_NAME: ${{ github.workflow }}
         run: |
-          failed=0
-          for deployment in $DEPLOYMENTS; do
-            ids=$(kubectl -n "$NAMESPACE" get pods -l "app.kubernetes.io/name=$deployment" \
-              -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{range .status.containerStatuses}}{{.imageID}}{{"\n"}}{{end}}{{end}}{{end}}')
-            echo "$deployment:"
-            echo "$ids"
-            if [ -z "$ids" ]; then
-              echo "::error::no running pod of $deployment"
-              failed=1
-            elif echo "$ids" | grep -v -- "@${DIGEST}\$"; then
-              echo "::error::a running pod of $deployment does not use ${DIGEST}"
-              failed=1
-            fi
-          done
-          exit "$failed"
+          if [ "$JOB_STATUS" != "success" ]; then
+            export DEPLOY_STATUS=failed
+          elif [ "$ALREADY_RUNNING" = "true" ]; then
+            export DEPLOY_STATUS=skipped
+          else
+            export DEPLOY_STATUS=succeeded
+          fi
+          echo "DEPLOY_STATUS=$DEPLOY_STATUS" >> "$GITHUB_ENV"
+          bash scripts/otlp-deploy.sh
 
       - name: Summary
         if: always()
         run: |
           {
-            echo "### Deploy to ${NAMESPACE}: ${{ job.status }}"
+            echo "### Deploy to ${NAMESPACE}: ${DEPLOY_STATUS:-${{ job.status }}} (${TRIGGER})"
             echo
-            echo "Digest \`${DIGEST}\`, commit \`${GITHUB_SHA::7}\`."
+            echo "Digest \`${DIGEST}\`, commit \`${GITHUB_SHA::7}\`, evilflowers-worker \`${WORKER_REVISION::7}\`."
             echo
             echo '```'
             kubectl -n "$NAMESPACE" get pods -o wide \
@@ -217,8 +302,39 @@ jobs:
             echo '```'
             echo
             echo "Grafana (VPN): http://grafana.observability.stu.k8s.internal → Explore"
+            echo "- Deploys (Loki): \`{service_name=\"github-actions\"} | event_name=\"deployment\" | k8s_deployment_name=\"analyzer\"\`"
+            echo "- Deploys (Tempo): \`{resource.service.name=\"github-actions\" && name=\"deploy\"}\`${DEPLOY_TRACE_ID:+, this one: trace \`$DEPLOY_TRACE_ID\`}"
             echo "- Tempo: \`{resource.service.name=\"analyzer\" && kind=consumer}\`"
             echo "- Loki: \`{namespace=\"${NAMESPACE}\", service_name=\"analyzer\"} | json\`"
             echo "- Pyroscope: \`{service_name=\"analyzer\", namespace=\"${NAMESPACE}\"}\`"
             echo "- Mimir: \`analyzer_task_duration_seconds_bucket\`, \`analyzer_layout_duration_seconds_bucket\`, \`analyzer_run_outcome_total\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # A nightly run that fails (most likely: the new evilflowers-worker master breaks the analyzer) becomes an issue.
+  # One open issue per streak: the next failing night comments on it instead of opening another.
+  report-nightly-failure:
+    needs: [test, build-and-push, deploy]
+    if: failure() && github.event_name == 'workflow_dispatch' && inputs.reason == 'nightly'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      REVISION: ${{ needs.test.outputs.worker-revision }}
+      RESULTS: "test=${{ needs.test.result }} build=${{ needs.build-and-push.result }} deploy=${{ needs.deploy.result }}"
+    steps:
+      - run: |
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          body="The nightly build on evilflowers-worker \`${REVISION:-unresolved}\` failed (${RESULTS}).
+          dev keeps running the previous image.
+
+          - Run: ${run_url}
+          - Kit commit: https://github.com/EvilFlowersCatalog/evilflowers-worker/commit/${REVISION}
+          - Reproduce: \`uv lock --upgrade-package evilflowers-worker && uv run pytest\`"
+          existing=$(gh issue list --state open --search 'in:title "nightly: evilflowers-worker"' --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "nightly: evilflowers-worker ${REVISION::7} breaks the analyzer" --body "$body"
+          fi

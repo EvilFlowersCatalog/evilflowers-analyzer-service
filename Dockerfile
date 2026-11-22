@@ -17,7 +17,8 @@ ENV UV_COMPILE_BYTECODE=1 \
 WORKDIR /app
 
 # Dependencies first (cached while only the code changes). torch comes from the CPU index (pyproject.toml); the
-# worker kit (evilflowers-worker) from its public git repository at the commit uv.lock pins (hence `git` above).
+# worker kit (evilflowers-worker) from its public git repository at the commit uv.lock pins (hence `git` above). In CI
+# that uv.lock is the one the `test` job resolved to the kit's current master and tested (docker-publish.yml).
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=uv.lock,target=uv.lock \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
@@ -42,12 +43,16 @@ COPY --from=build /app/.venv /app/.venv
 COPY src/worker.py ./src/worker.py
 
 ARG IMAGE_TAG=dev
+# The evilflowers-worker commit CI resolved master to and built with (also the image label
+# sk.stuba.elvira.evilflowers-worker.revision): which kit a running pod has, without reading its venv.
+ARG EVILFLOWERS_WORKER_REVISION=unknown
 # No REMAP_SIGTERM: SIGTERM stays Celery's warm shutdown, and the worker itself turns it cold after
 # WORKER_SOFT_SHUTDOWN_TIMEOUT (evilflowers_analyzer.worker.cancel_after_grace). With SIGTERM remapped to SIGQUIT,
 # Celery's soft shutdown sleeps out the whole timeout and then kills the child before acknowledging a finished book.
 ENV PATH=/app/.venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     IMAGE_TAG=${IMAGE_TAG} \
+    EVILFLOWERS_WORKER_REVISION=${EVILFLOWERS_WORKER_REVISION} \
     HF_HOME=/models
 
 # Model weights live in a volume, not in the image (IP-018): Docling's layout model is downloaded on first use.

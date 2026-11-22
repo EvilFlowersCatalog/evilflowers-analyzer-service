@@ -1,0 +1,83 @@
+# Nightly: put dev on the newest evilflowers-worker. Writes no commit.
+# Diagram: docs/diagrams/sequence-nightly-worker-bump.puml
+#
+#   1. evilflowers-worker `master` → its head commit (git ls-remote)
+#   2. the kit commit inside ghcr.io/…/evilflowers-analyzer-service:develop (image label
+#      sk.stuba.elvira.evilflowers-worker.revision, set by docker-publish.yml)
+#   3. different (or no label) → dispatch docker-publish.yml on develop with reason=nightly; it resolves master again,
+#      tests, builds, pushes :develop and redeploys dev, and opens an issue when it fails
+#      same → nothing: a rebuild of the same code is a new digest (timestamp label, attestation) and its rollout would
+#      redeliver a book in progress for nothing
+#
+# The deploy is recorded in Loki and Tempo by docker-publish.yml (scripts/otlp-deploy.sh), with
+# evilflowers.deploy.trigger=nightly.
+#
+# `schedule` runs only from the default branch: the cron fires once this file is on `main`.
+
+name: Nightly evilflowers-worker
+
+on:
+  schedule:
+    - cron: "17 2 * * *"           # 02:17 UTC, off the top of the hour
+  workflow_dispatch:
+
+concurrency:
+  group: analyzer-nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write               # dispatch docker-publish.yml
+      packages: read               # read the :develop image's labels
+    env:
+      GH_TOKEN: ${{ github.token }}
+      KIT: https://github.com/EvilFlowersCatalog/evilflowers-worker
+    steps:
+      - name: Compare master with :develop
+        id: compare
+        run: |
+          head=$(git ls-remote "$KIT" refs/heads/master | cut -f1)
+          [ -n "$head" ] || { echo "::error::cannot resolve evilflowers-worker master"; exit 1; }
+
+          image="docker://ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]'):develop"
+          running=$(skopeo inspect --creds "${GITHUB_ACTOR}:${GH_TOKEN}" "$image" \
+            | jq -r '.Labels["sk.stuba.elvira.evilflowers-worker.revision"] // ""') || running=""
+
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+          echo "running=$running" >> "$GITHUB_OUTPUT"
+          if [ "$head" = "$running" ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "::notice:::develop already has evilflowers-worker ${head::7}"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::evilflowers-worker ${running:-(unknown)} → ${head::7}"
+          fi
+
+      - name: Rebuild and redeploy develop
+        if: steps.compare.outputs.build == 'true'
+        run: gh workflow run docker-publish.yml --repo "$GITHUB_REPOSITORY" --ref develop -f reason=nightly
+
+      - name: Summary
+        if: always()
+        env:
+          HEAD: ${{ steps.compare.outputs.head }}
+          RUNNING: ${{ steps.compare.outputs.running }}
+          BUILD: ${{ steps.compare.outputs.build }}
+        run: |
+          {
+            echo "### Nightly: ${{ job.status }}"
+            echo
+            echo "evilflowers-worker master \`${HEAD::7}\`, in :develop \`${RUNNING:-unknown}\`."
+            if [ "$BUILD" = "true" ]; then
+              echo "Dispatched docker-publish.yml on develop (reason=nightly)."
+            else
+              echo "Nothing to build."
+            fi
+            echo
+            echo "The deploy lands in Loki: \`{service_name=\"github-actions\"} | event_name=\"deployment\" | evilflowers_deploy_trigger=\"nightly\"\`"
+          } >> "$GITHUB_STEP_SUMMARY"
