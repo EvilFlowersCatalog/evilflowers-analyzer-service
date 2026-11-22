@@ -1,10 +1,8 @@
 # Nightly: put dev on the newest evilflowers-worker. Writes no commit.
 # Diagram: docs/diagrams/sequence-nightly-worker-bump.puml
 #
-# This is the reference implementation of the unified worker-kit nightly (EvilFlowersCatalog/evilflowers-worker#13):
-# the same cron, label, dispatch input (reason=nightly), `force` input and failure issue in every kit consumer, until
-# it moves into evilflowers-actions as a reusable workflow. It acts on develop only: prod (main) follows the kit's
-# release tags (scripts/resolve-worker.sh) and is never rebuilt by a schedule.
+# The unified worker-kit nightly (EvilFlowersCatalog/evilflowers-worker#13), from evilflowers-actions
+# (.github/workflows/worker-nightly.yml):
 #
 #   1. evilflowers-worker `master` → its head commit (git ls-remote)
 #   2. the kit commit inside ghcr.io/…/evilflowers-analyzer-service:develop (image label
@@ -14,8 +12,11 @@
 #      same → nothing: a rebuild of the same code is a new digest (timestamp label, attestation) and its rollout would
 #      redeliver a book in progress for nothing
 #
-# The deploy is recorded in Loki and Tempo by docker-publish.yml (scripts/otlp-deploy.sh), with
-# evilflowers.deploy.trigger=nightly.
+# A hold (repository variable KIT_REF) makes it do nothing unless `force` is set. It acts on develop only: prod (main)
+# follows the kit's release tags (resolve-worker) and is never rebuilt by a schedule.
+#
+# evilflowers-actions is referenced at @master: it has no release tag yet (the README's @v1 does not exist). Move to
+# @v1 once it is tagged, together with docker-publish.yml.
 #
 # `schedule` runs only from the default branch: the cron fires once this file is on `main`.
 
@@ -31,72 +32,14 @@ on:
         type: boolean
         default: false
 
-concurrency:
-  group: analyzer-nightly
-  cancel-in-progress: false
-
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
-  check:
-    runs-on: ubuntu-latest
+  nightly:
+    uses: EvilFlowersCatalog/evilflowers-actions/.github/workflows/worker-nightly.yml@master
     permissions:
       actions: write               # dispatch docker-publish.yml
       packages: read               # read the :develop image's labels
-    env:
-      GH_TOKEN: ${{ github.token }}
-      KIT: https://github.com/EvilFlowersCatalog/evilflowers-worker
-      FORCE: ${{ inputs.force || false }}
-      HOLD: ${{ vars.KIT_REF }}
-    steps:
-      - name: Compare master with :develop
-        id: compare
-        run: |
-          head=$(git ls-remote "$KIT" refs/heads/master | cut -f1)
-          [ -n "$head" ] || { echo "::error::cannot resolve evilflowers-worker master"; exit 1; }
-
-          image="docker://ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]'):develop"
-          running=$(skopeo inspect --creds "${GITHUB_ACTOR}:${GH_TOKEN}" "$image" \
-            | jq -r '.Labels["sk.stuba.elvira.evilflowers-worker.revision"] // ""') || running=""
-
-          echo "head=$head" >> "$GITHUB_OUTPUT"
-          echo "running=$running" >> "$GITHUB_OUTPUT"
-          if [ -n "$HOLD" ] && [ "$FORCE" != true ]; then
-            # vars.KIT_REF holds the kit: :develop never matches master, so comparing would redeploy every night.
-            echo "build=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::evilflowers-worker is held at ${HOLD} (vars.KIT_REF): nothing to do"
-          elif [ "$FORCE" = true ]; then
-            echo "build=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::force: rebuilding develop on evilflowers-worker ${head::7}"
-          elif [ "$head" = "$running" ]; then
-            echo "build=false" >> "$GITHUB_OUTPUT"
-            echo "::notice:::develop already has evilflowers-worker ${head::7}"
-          else
-            echo "build=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::evilflowers-worker ${running:-(unknown)} → ${head::7}"
-          fi
-
-      - name: Rebuild and redeploy develop
-        if: steps.compare.outputs.build == 'true'
-        run: gh workflow run docker-publish.yml --repo "$GITHUB_REPOSITORY" --ref develop -f reason=nightly
-
-      - name: Summary
-        if: always()
-        env:
-          HEAD: ${{ steps.compare.outputs.head }}
-          RUNNING: ${{ steps.compare.outputs.running }}
-          BUILD: ${{ steps.compare.outputs.build }}
-        run: |
-          {
-            echo "### Nightly: ${{ job.status }}"
-            echo
-            echo "evilflowers-worker master \`${HEAD::7}\`, in :develop \`${RUNNING:-unknown}\`."
-            if [ "$BUILD" = "true" ]; then
-              echo "Dispatched docker-publish.yml on develop (reason=nightly)."
-            else
-              echo "Nothing to build."
-            fi
-            echo
-            echo "The deploy lands in Loki: \`{service_name=\"github-actions\"} | event_name=\"deployment\" | evilflowers_deploy_trigger=\"nightly\"\`"
-          } >> "$GITHUB_STEP_SUMMARY"
+    with:
+      workflow: docker-publish.yml
+      force: ${{ inputs.force || false }}

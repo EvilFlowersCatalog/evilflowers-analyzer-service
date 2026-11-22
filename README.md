@@ -293,16 +293,27 @@ warning and the deploy still passes. The image carries the kit commit as the lab
 
 ![Nightly](docs/diagrams/sequence-nightly-worker-bump.svg)
 
-Every CI build takes the newest kit. The `test` job resolves evilflowers-worker `master` to its head commit with
-`uv lock --upgrade-package evilflowers-worker`, then tests against that commit and hands the lock to `build-and-push`.
-The image is therefore built from exactly the commit that was tested. Nothing is committed.
+The kit rules are shared by every kit consumer and live in
+[evilflowers-actions](https://github.com/EvilFlowersCatalog/evilflowers-actions) (evilflowers-worker#13). This repo
+calls them at `@master`, because evilflowers-actions has no release tag yet.
 
-`.github/workflows/nightly.yml` runs at 02:17 UTC and writes no commit:
+| This repo's ref | Kit ref the build locks |
+|---|---|
+| `develop`, pull requests, other branches | evilflowers-worker `master` head |
+| `main`, tags | the newest kit release `vX.Y.Z` (the build fails if none exists) |
+| repository variable `KIT_REF` set | that ref (a hold on a known-good tag, or a kit branch under test); it also pauses the nightly |
+
+Every CI build takes the newest kit of its ref. The `test` job runs the `resolve-worker` action, which locks the kit
+with `uv lock --upgrade-package evilflowers-worker`. The job then tests against that commit and hands the lock to
+`build-and-push`, so the image is built from exactly the commit that was tested. Nothing is committed. Cut a kit tag
+before you merge `develop` → `main`, or `main` builds on an older kit than the one `develop` was tested against.
+
+`.github/workflows/nightly.yml` calls the shared `worker-nightly.yml` at 02:17 UTC and writes no commit:
 1. It reads the head commit of `master` (`git ls-remote`).
 2. It reads the kit commit in `:develop` (the image label above).
 3. If the two differ, it dispatches `docker-publish.yml` on `develop` with `reason=nightly`. If that run fails, its
-   `report-nightly-failure` job opens or updates the issue *nightly: evilflowers-worker … breaks the analyzer*, and
-   dev keeps the previous image.
+   `report-nightly-failure` job opens or updates the issue *nightly: evilflowers-worker … breaks
+   evilflowers-analyzer-service*, and dev keeps the previous image.
 
 When the two commits match, nothing is built. Every rebuild gets a new digest, so it would restart the analyzer, and
 redeliver any book in progress, for nothing.

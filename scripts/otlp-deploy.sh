@@ -5,7 +5,7 @@
 # event.name=deployment, vcs.* / cicd.* / oci.* attributes), so the shared deploy workflow of evilflowers-actions can
 # take this script over unchanged. Local additions, in the evilflowers.* namespace: evilflowers.deploy.trigger
 # (push / nightly / manual), evilflowers.worker.revision (the evilflowers-worker commit in the image),
-# evilflowers.worker.ref (the kit ref it was resolved from: master or a release tag, scripts/resolve-worker.sh),
+# evilflowers.worker.ref (the kit ref it was resolved from: master or a release tag, evilflowers-actions resolve-worker),
 # evilflowers.deployments; and deployment.status=skipped for a digest that was already live.
 #
 # The receiver is the node's alloy-node, $ELVIRA_OTLP_HTTP_ENDPOINT on the runner pod (roles/github_runner). Unset or

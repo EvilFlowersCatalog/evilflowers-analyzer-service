@@ -3,13 +3,14 @@
 '       evilflowers-worker to the ref its branch follows (develop: master; main and tags: the kit's newest release tag),
 '       tests it and ships it, never committed; every night dev is rebuilt and redeployed when master moved; every
 '       deploy lands in Loki and Tempo.
-' Source: .github/workflows/nightly.yml, docker-publish.yml, scripts/resolve-worker.sh, scripts/otlp-deploy.sh
-'         (this repo, 2026-11-22); knowledge Proposals/CI-Deploy-Unification (event contract, 2026-11-16),
+' Source: .github/workflows/nightly.yml, docker-publish.yml, scripts/otlp-deploy.sh (this repo, 2026-11-22);
+'         evilflowers-actions@master worker-nightly.yml, actions resolve-worker and report-nightly-failure
+'         (8526440, 2026-11-22); knowledge Proposals/CI-Deploy-Unification (event contract, 2026-11-16),
 '         Cookbooks/Deploy-a-Service §4.
 !include elvira.iuml
 title Nightly: evilflowers-worker master -> image :develop -> evilflowers-dev; main follows the kit's release tags
 
-participant "GitHub Actions\nnightly.yml" as nightly
+participant "GitHub Actions\nnightly.yml -> worker-nightly.yml" as nightly
 participant "evilflowers-worker\nmaster, tags v*.*.*" as kit
 participant "GHCR\nanalyzer :develop" as ghcr
 participant "GitHub Actions\ndocker-publish.yml" as publish
@@ -28,7 +29,7 @@ else master moved, or force
 end
 
 group docker-publish.yml (also on every push)
-  publish -> kit : resolve-worker.sh: develop -> master, main / tag -> newest v*.*.*\n(v0.1.0 on 2026-11-22; no tag = error), uv lock --upgrade-package
+  publish -> kit : resolve-worker: develop -> master, main / tag -> newest v*.*.*\n(v0.1.0 on 2026-11-22; no tag = error), uv lock --upgrade-package
   kit --> publish : commit (uv.lock + pyproject.toml artifact, not committed)
   publish -> publish : ruff, mypy, pytest (Redis service)
   publish -> ghcr : build from that lock, push :develop :sha-<short>\n(labels ...evilflowers-worker.revision / .ref, env EVILFLOWERS_WORKER_REVISION)
@@ -39,7 +40,7 @@ group docker-publish.yml (also on every push)
   runner -> alloy : POST /v1/logs event.name=deployment, deployment.status,\nevilflowers.worker.revision / .ref, evilflowers.deploy.trigger
   runner -> alloy : POST /v1/traces span "deploy"
   opt nightly run failed
-    publish -> publish : report-nightly-failure: open or comment the issue\n"nightly: evilflowers-worker <sha> breaks the analyzer"
+    publish -> publish : report-nightly-failure: open or comment the issue\n"nightly: evilflowers-worker <sha> breaks evilflowers-analyzer-service"
   end
 end
 @enduml

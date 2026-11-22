@@ -52,7 +52,7 @@ explicit = true
 torch = [{ index = "pytorch-cpu" }]
 torchvision = [{ index = "pytorch-cpu" }]
 # The shared worker kit (its docs/architecture.md §5), referenced by its `master`. CI locks it per build, never
-# committed (scripts/resolve-worker.sh, evilflowers-worker#13): develop follows master's head, main and tags the kit's
+# committed (evilflowers-actions resolve-worker, evilflowers-worker#13): develop follows master's head, main and tags the kit's
 # newest release tag (v0.1.0 = eb1d19c on 2026-11-22), rewriting this line to `tag = "…"` for that build only. The
 # image records it (EVILFLOWERS_WORKER_REVISION, labels …evilflowers-worker.revision / .ref); nightly.yml rebuilds
 # develop when master moves. The commit in the committed uv.lock is only the local baseline; take the newest locally
